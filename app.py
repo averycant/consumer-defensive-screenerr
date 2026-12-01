@@ -176,8 +176,7 @@ with backtest:
             )
             if end_date <= trade_date:
                 continue
-
-                        eligible = (
+            eligible = (
                 snapshot["earnings_yield_pct"].gt(0)
                 & snapshot["altman_z_operating_income_proxy"].notna()
             )
