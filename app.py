@@ -205,6 +205,10 @@ with backtest:
                 "Trade date": trade_date,
                 "Period end": end_date,
                 "Holdings": ", ".join(holdings) or "Cash",
+                "Stocks held": len(holdings),
+                "Starting cash weight (%)": round(
+                    100 * (1 - len(holdings) / pilot_top_n), 1
+                ),
                 "Pilot return": stock_returns.sum() / pilot_top_n,
                 "XLP return": (
                     adjusted.at[end_date, "XLP"] / adjusted.at[trade_date, "XLP"] - 1
