@@ -160,7 +160,7 @@ with backtest:
             "Pilot minimum Altman Z", value=1.81, step=0.01
         )
         pilot_top_n = st.slider("Pilot maximum holdings", 1, 9, 3)
-
+        use_pilot_z = st.checkbox("Apply Altman Z cutoff in pilot", value=True)
         schedule = []
         for signal_date, snapshot in history.groupby("signal_date", sort=True):
             next_session = sessions.searchsorted(signal_date, side="right")
@@ -177,10 +177,14 @@ with backtest:
             if end_date <= trade_date:
                 continue
 
-            candidates = snapshot.loc[
-                snapshot["altman_z_operating_income_proxy"].ge(pilot_min_z)
-                & snapshot["earnings_yield_pct"].gt(0)
-            ].sort_values(
+                        eligible = (
+                snapshot["earnings_yield_pct"].gt(0)
+                & snapshot["altman_z_operating_income_proxy"].notna()
+            )
+            if use_pilot_z:
+                eligible &= snapshot["altman_z_operating_income_proxy"].ge(pilot_min_z)
+
+            candidates = snapshot.loc[eligible].sort_values(
                 ["earnings_yield_pct", "ticker"], ascending=[False, True]
             )
 
