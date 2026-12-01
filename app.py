@@ -225,7 +225,14 @@ with backtest:
                     {"Pilot": [100.0], "XLP": [100.0]},
                     index=[performance["Trade date"].iloc[0]],
                 )
+                pilot_return = curves["Pilot"].iloc[-1] - 100
+                xlp_return = curves["XLP"].iloc[-1] - 100
+                difference = pilot_return - xlp_return
 
+                pilot_col, xlp_col, difference_col = st.columns(3)
+                pilot_col.metric("Pilot cumulative return", f"{pilot_return:.1f}%")
+                xlp_col.metric("XLP cumulative return", f"{xlp_return:.1f}%")
+                difference_col.metric("Pilot minus XLP", f"{difference:+.1f} pp")
                 st.line_chart(pd.concat([starting_point, curves]))
                 st.caption(
                     "Both series start at 100. The pilot trades at the next "
