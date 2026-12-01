@@ -78,7 +78,9 @@ results = (
 )
 results.insert(0, "rank", results.index + 1)
 
-screener, coverage = st.tabs(["Screener", "Data coverage"])
+screener, coverage, backtest = st.tabs(
+    ["Screener", "Data coverage", "Pilot Backtest"]
+)
 
 with screener:
     first, second, third = st.columns(3)
@@ -128,3 +130,106 @@ with coverage:
         ]],
         hide_index=True,
     )
+
+with backtest:
+    st.subheader("Historical valuation pilot")
+    st.caption(
+        "Nine-stock pilot ranked by historical earnings yield after an Altman Z "
+        "screen. Altman Z uses operating income as an EBIT proxy. "
+        "Returns are before trading costs, and cash earns 0%."
+    )
+
+    valuation_file = DATA_FILE.parent / "pilot_historical_valuation.csv"
+    prices_file = DATA_FILE.parent / "pilot_historical_prices.csv"
+
+    if not valuation_file.is_file() or not prices_file.is_file():
+        st.info("Add both historical CSV files to the data folder to run the pilot.")
+    else:
+        history = load_snapshot(valuation_file, valuation_file.stat().st_mtime)
+        prices = load_snapshot(prices_file, prices_file.stat().st_mtime)
+        history["signal_date"] = pd.to_datetime(history["signal_date"])
+        prices["date"] = pd.to_datetime(prices["date"])
+        history = history.loc[~history["ticker"].isin(PITCH_TICKERS)]
+
+        adjusted = prices.pivot(
+            index="date", columns="ticker", values="adjusted_close"
+        ).sort_index()
+        sessions = adjusted["XLP"].dropna().index
+
+        pilot_min_z = st.number_input(
+            "Pilot minimum Altman Z", value=1.81, step=0.01
+        )
+        pilot_top_n = st.slider("Pilot maximum holdings", 1, 9, 3)
+
+        schedule = []
+        for signal_date, snapshot in history.groupby("signal_date", sort=True):
+            next_session = sessions.searchsorted(signal_date, side="right")
+            if next_session < len(sessions):
+                schedule.append((signal_date, sessions[next_session], snapshot))
+
+        periods = []
+        for index, (signal_date, trade_date, snapshot) in enumerate(schedule):
+            end_date = (
+                schedule[index + 1][1]
+                if index + 1 < len(schedule)
+                else sessions[-1]
+            )
+            if end_date <= trade_date:
+                continue
+
+            candidates = snapshot.loc[
+                snapshot["altman_z_operating_income_proxy"].ge(pilot_min_z)
+                & snapshot["earnings_yield_pct"].gt(0)
+            ].sort_values(
+                ["earnings_yield_pct", "ticker"], ascending=[False, True]
+            )
+
+            start_prices = adjusted.loc[trade_date].dropna()
+            holdings = (
+                candidates.loc[candidates["ticker"].isin(start_prices.index)]
+                .head(pilot_top_n)["ticker"]
+                .tolist()
+            )
+
+            end_prices = adjusted.loc[end_date, holdings]
+            if end_prices.isna().any():
+                st.error(
+                    f"Missing exit price in the period ending {end_date.date()}. "
+                    "The return series cannot be calculated from these files."
+                )
+                break
+
+            stock_returns = end_prices / start_prices[holdings] - 1
+            periods.append({
+                "Signal date": signal_date,
+                "Trade date": trade_date,
+                "Period end": end_date,
+                "Holdings": ", ".join(holdings) or "Cash",
+                "Pilot return": stock_returns.sum() / pilot_top_n,
+                "XLP return": (
+                    adjusted.at[end_date, "XLP"] / adjusted.at[trade_date, "XLP"] - 1
+                ),
+            })
+        else:
+            if not periods:
+                st.info("The files do not contain a complete holding period.")
+            else:
+                performance = pd.DataFrame(periods)
+                curves = (
+                    100 * (1 + performance.set_index("Period end")[
+                        ["Pilot return", "XLP return"]
+                    ]).cumprod()
+                ).rename(columns={"Pilot return": "Pilot", "XLP return": "XLP"})
+
+                starting_point = pd.DataFrame(
+                    {"Pilot": [100.0], "XLP": [100.0]},
+                    index=[performance["Trade date"].iloc[0]],
+                )
+
+                st.line_chart(pd.concat([starting_point, curves]))
+                st.caption(
+                    "Both series start at 100. The pilot trades at the next "
+                    "session’s close. Each selected stock gets 1 ÷ maximum "
+                    "holdings of the portfolio, with unused weight held in cash."
+                )
+                st.dataframe(performance, hide_index=True)
