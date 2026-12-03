@@ -247,3 +247,119 @@ with backtest:
                     "holdings of the portfolio, with unused weight held in cash."
                 )
                 st.dataframe(performance, hide_index=True)
+with screener:
+    st.divider()
+    st.subheader("Company analysis")
+
+    comparison_columns = {
+        "composite_score": "Composite score",
+        "f_score": "Piotroski F-score",
+        "altman_z": "Altman Z",
+        "enterprise_yield_pct": "Enterprise yield (%)",
+        "earnings_yield_pct": "Earnings yield (%)",
+        "pe_ratio": "P/E",
+        "sta": "STA",
+        "snoa": "SNOA",
+    }
+
+    company_options = sorted(complete["ticker"].unique().tolist())
+    compare_tickers = st.multiselect(
+        "Compare up to four stocks with complete ranking inputs",
+        options=company_options,
+        default=results["ticker"].head(3).tolist(),
+        max_selections=4,
+        key="screener_company_comparison",
+    )
+
+    if compare_tickers:
+        comparison = (
+            complete.set_index("ticker")
+            .loc[compare_tickers, list(comparison_columns)]
+            .rename(columns=comparison_columns)
+            .T
+        )
+        st.dataframe(comparison.round(3))
+
+    with st.expander("Why did a stock pass or fail?"):
+        ticker = st.selectbox(
+            "Look up any ticker in the snapshot",
+            options=sorted(stocks["ticker"].dropna().unique()),
+            key="screener_ticker_lookup",
+        )
+        stock = stocks.loc[stocks["ticker"].eq(ticker)].iloc[0]
+        st.write(f"**Data status:** {stock['screener_status']}")
+
+        missing_factors = [
+            comparison_columns[field]
+            for field in required_factors
+            if pd.isna(stock[field])
+        ]
+
+        if missing_factors:
+            st.info("Missing ranking inputs: " + ", ".join(missing_factors))
+            if pd.notna(stock["market_data_status"]):
+                st.write(f"Market data: {stock['market_data_status']}")
+            if pd.notna(stock["f_score_min"]) and pd.notna(stock["f_score_max"]):
+                st.write(
+                    f"Possible F-score: {stock['f_score_min']:.0f}–"
+                    f"{stock['f_score_max']:.0f} out of 9"
+                )
+        else:
+            checks = [
+                ("F-score minimum", stock["f_score"] >= min_f),
+                ("Altman Z minimum", stock["altman_z"] >= min_z),
+                ("Positive earnings yield", stock["earnings_yield_pct"] > 0),
+                (
+                    "Enterprise yield requirement",
+                    stock["enterprise_yield_pct"] > 0
+                    and stock["enterprise_yield_pct"] >= min_ey,
+                ),
+            ]
+            if use_pe_limit:
+                checks.append(
+                    ("P/E cap", pd.notna(stock["pe_ratio"]) and 0 < stock["pe_ratio"] <= max_pe)
+                )
+
+            st.dataframe(
+                pd.DataFrame(
+                    [(name, "Pass" if passed else "Fail") for name, passed in checks],
+                    columns=["Screening rule", "Result"],
+                ),
+                hide_index=True,
+            )
+
+            if ticker in results["ticker"].values:
+                st.success("Displayed as a buy candidate.")
+            elif all(passed for _, passed in checks):
+                st.info("Passes the filters but ranks outside the displayed top N.")
+            else:
+                st.info("Excluded by one or more screening rules shown above.")
+
+    with st.expander("How sensitive are the results to the cutoffs?"):
+        base = complete.loc[
+            complete["enterprise_yield_pct"].gt(0)
+            & complete["enterprise_yield_pct"].ge(min_ey)
+            & complete["earnings_yield_pct"].gt(0)
+        ]
+        if use_pe_limit:
+            base = base.loc[base["pe_ratio"].between(0, max_pe, inclusive="right")]
+
+        f_levels = sorted({5, 6, 7, 8, 9, min_f})
+        z_levels = sorted({1.81, 2.50, 3.00, min_z})
+        sensitivity = pd.DataFrame(
+            {
+                f"Z ≥ {z:g}": [
+                    int((base["f_score"].ge(f) & base["altman_z"].ge(z)).sum())
+                    for f in f_levels
+                ]
+                for z in z_levels
+            },
+            index=pd.Index(f_levels, name="Minimum F-score"),
+        )
+
+        st.caption(
+            "Each cell counts stocks passing that pair of cutoffs. "
+            "The current yield and P/E settings still apply. "
+            "Counts are shown before the top-N display limit."
+        )
+        st.dataframe(sensitivity)
